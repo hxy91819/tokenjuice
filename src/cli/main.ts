@@ -285,6 +285,17 @@ function emit(format: Format, value: unknown, text: string, exactText = false): 
   process.stdout.write(exactText ? text : `${text}\n`);
 }
 
+function shouldShowWrapEscapeHatchHint(result: Awaited<ReturnType<typeof runWrappedCommand>>["result"]): boolean {
+  return result.inlineText.includes("... omitted ...")
+    || result.inlineText.includes("lines omitted")
+    || result.inlineText.includes("... truncated ...");
+}
+
+function appendWrapEscapeHatchHint(text: string): string {
+  const hint = "hook context: if important content is omitted, rerun with `tokenjuice wrap --raw -- <command>`.";
+  return `${hint}\n${text}`;
+}
+
 async function runReduce(args: ParsedArgs): Promise<number> {
   const file = args.positionals[0];
   const rawText = await readTextInput(file, args.maxInputBytes);
@@ -342,7 +353,10 @@ async function runWrap(args: ParsedArgs): Promise<number> {
     ...(typeof args.maxInlineChars === "number" ? { maxInlineChars: args.maxInlineChars } : {}),
     ...(typeof args.maxCaptureBytes === "number" ? { maxCaptureBytes: args.maxCaptureBytes } : {}),
   });
-  emit(args.format, wrapped, wrapped.result.inlineText, args.raw);
+  const text = !args.raw && shouldShowWrapEscapeHatchHint(wrapped.result)
+    ? appendWrapEscapeHatchHint(wrapped.result.inlineText)
+    : wrapped.result.inlineText;
+  emit(args.format, wrapped, text, args.raw);
   return wrapped.exitCode;
 }
 
@@ -403,6 +417,7 @@ async function runInstall(args: ParsedArgs): Promise<number> {
       process.stdout.write(`backup: ${result.backupPath}\n`);
     }
     process.stdout.write(`doctor: tokenjuice doctor hooks${args.local ? " --local" : ""}\n`);
+    process.stdout.write("escape hatch: tokenjuice wrap --raw -- <command>\n");
     return 0;
   }
 
@@ -891,6 +906,8 @@ async function runStats(args: ParsedArgs): Promise<number> {
   }
 
   process.stdout.write(`entries: ${formatMetric(report.totals.entries)}\n`);
+  process.stdout.write(`capture-truncated entries: ${formatMetric(report.totals.captureTruncatedEntries)}\n`);
+  process.stdout.write(`observed entries: ${formatMetric(report.totals.observedEntries)}\n`);
   process.stdout.write(`raw chars: ${formatMetric(report.totals.rawChars)}\n`);
   process.stdout.write(`reduced chars: ${formatMetric(report.totals.reducedChars)}\n`);
   process.stdout.write(`saved chars: ${formatMetric(report.totals.savedChars)}\n`);
