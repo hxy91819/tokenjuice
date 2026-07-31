@@ -180,6 +180,28 @@ describe("installCodexHook", () => {
     expect(parsed.hooks.PostToolUse?.[0]?.hooks[0]?.command).toBe(`${launcherPath} codex-post-tool-use`);
   });
 
+  it("captures no-omit mode in the installed hook command", async () => {
+    const home = await createTempDir();
+    const hooksPath = join(home, "hooks.json");
+    const binDir = join(home, "bin");
+    const launcherPath = join(binDir, "tokenjuice");
+
+    process.env.PATH = binDir;
+    process.env.TOKENJUICE_NO_OMISSION = "1";
+    await mkdir(binDir, { recursive: true });
+    await writeFile(launcherPath, "#!/usr/bin/env bash\nexit 0\n", { encoding: "utf8", mode: 0o755 });
+
+    const result = await installCodexHook(hooksPath);
+    const parsed = JSON.parse(await readFile(hooksPath, "utf8")) as {
+      hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>>;
+    };
+
+    expect(result.command).toBe(`${launcherPath} codex-post-tool-use --no-omit`);
+    expect(parsed.hooks.PostToolUse?.[0]?.hooks[0]?.command).toBe(
+      `${launcherPath} codex-post-tool-use --no-omit`,
+    );
+  });
+
   it("can install a local codex hook without preferring PATH", async () => {
     const home = await createTempDir();
     const hooksPath = join(home, "hooks.json");
@@ -270,6 +292,29 @@ describe("doctorCodexHook", () => {
     expect(report.detectedCommand).toBe(`${launcherPath} codex-post-tool-use`);
     expect(report.issues).toEqual([]);
     expect(report.featureFlag.enabled).toBe(true);
+  });
+
+  it("reports a stale hook when no-omit mode is not captured", async () => {
+    const home = await createTempDir();
+    const hooksPath = join(home, "hooks.json");
+    const binDir = join(home, "bin");
+    const launcherPath = join(binDir, "tokenjuice");
+
+    process.env.PATH = binDir;
+    await mkdir(binDir, { recursive: true });
+    await writeFile(launcherPath, "#!/usr/bin/env bash\nexit 0\n", { encoding: "utf8", mode: 0o755 });
+    await installCodexHook(hooksPath);
+
+    process.env.TOKENJUICE_NO_OMISSION = "1";
+    const report = await doctorCodexHook(hooksPath);
+
+    expect(report.status).toBe("warn");
+    expect(report.expectedCommand).toBe(`${launcherPath} codex-post-tool-use --no-omit`);
+    expect(report.detectedCommand).toBe(`${launcherPath} codex-post-tool-use`);
+    expect(report.fixCommand).toBe("tokenjuice install codex --no-omit");
+    expect(report.issues).toContain(
+      "configured Codex hook command does not match the current recommended command",
+    );
   });
 
   it("warns when the stable launcher resolves to an older Homebrew tokenjuice version", async () => {
@@ -712,6 +757,45 @@ describe("runCodexPostToolUseHook", () => {
     expect(debug.rewrote).toBe(true);
     expect(debug.compaction?.authoritative).toBe(true);
     expect(response.hookSpecificOutput?.additionalContext).toContain("tokenjuice wrap --raw -- <command>");
+  });
+
+  it("keeps the original output when the installed hook explicitly enables no-omit", async () => {
+    const home = await createTempDir();
+    process.env.CODEX_HOME = home;
+
+    const payload = JSON.stringify({
+      hook_event_name: "PostToolUse",
+      tool_name: "Bash",
+      tool_input: {
+        command: "git log --oneline",
+      },
+      tool_response: Array.from(
+        { length: 40 },
+        (_, index) => `${(index + 1).toString(16).padStart(7, "a")} feat: commit ${index}`,
+      ).join("\n"),
+    });
+
+    const { code, stdout, stderr } = await captureStdio(
+      () => runCodexPostToolUseHook(payload, { noOmit: true }),
+    );
+    const debug = JSON.parse(await readFile(join(home, "tokenjuice-hook.last.json"), "utf8")) as {
+      noOmit?: boolean;
+      rewrote: boolean;
+      skipped?: string;
+      compaction?: {
+        authoritative?: boolean;
+        kinds?: string[];
+      };
+    };
+
+    expect(code).toBe(0);
+    expect(stdout).toBe("");
+    expect(stderr).toBe("");
+    expect(debug.noOmit).toBe(true);
+    expect(debug.rewrote).toBe(false);
+    expect(debug.skipped).toBe("no-compaction");
+    expect(debug.compaction?.authoritative).toBe(false);
+    expect(debug.compaction?.kinds).toContain("no-omit-head-tail-passthrough");
   });
 
   it("skips rewriting generic fallback output for compound shell diagnostics", async () => {
